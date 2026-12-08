@@ -22,21 +22,32 @@ Copy this file outside the repository before filling it in. Public data only: no
 
 ## Transactions
 
-| Step | EVM tx hash or HyperCore ledger hash | Block | Time (UTC) | Events |
-|---|---|---|---|---|
-| deploy | | | | |
-| fund contract (HyperCore) | | n/a | | n/a |
-| send | | | | |
-| check / expire | | | | |
+| Step | EVM tx hash or HyperCore ledger hash | Block | Time (UTC) | Events | Record and receipt files |
+|---|---|---|---|---|---|
+| deploy | | | | | |
+| fund contract (HyperCore) | | n/a | | n/a | n/a |
+| send | | | | | |
+| check / expire | | | | | |
+
+Any exit code 4, and how it was resolved:
 
 ## Observations
 
-| Label | Time | EVM block | contract raw | recipient raw | status1 | simulatedCheckSettled | File |
-|---|---|---|---|---|---|---|---|
-| funded | | | | | | | |
-| immediate | | | | | | | |
-| later | | | | | | | |
-| final | | | | | | | |
+The EVM snapshot and the API responses are not atomic.
+
+| Label | Block number and hash | EVM snapshot (complete, or reason) | status1 | simulatedCheckSettled | File |
+|---|---|---|---|---|---|
+| funded | | | | | |
+| immediate | | | | | |
+| later | | | | | |
+| final | | | | | |
+
+| Label | API request / receive times (ms) | contract USDC | recipient USDC | ledger entries |
+|---|---|---|---|---|
+| funded | | | | |
+| immediate | | | | |
+| later | | | | |
+| final | | | | |
 
 Raw ledger entries for the contract:
 
