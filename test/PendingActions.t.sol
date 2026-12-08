@@ -7,14 +7,13 @@ import {PrecompileLib} from "@hyper-evm-lib/src/PrecompileLib.sol";
 import {CoreSimulatorLib} from "@hyper-evm-lib/test/simulation/CoreSimulatorLib.sol";
 import {PendingActions} from "../src/PendingActions.sol";
 
-// Example: send spot tokens, then watch our own balance to see if it went.
-// Only one send at a time, otherwise you can't tell which one moved the balance.
-// Even then it's a guess. Money coming in can hide the debit, and an old send that lands
-// late looks the same as the new one. It's an example, don't ship it.
+// Example only: check for a spot send by watching our balance, one send at a time.
+// Incoming transfers can hide a debit. A late send can look like the current one.
+// Don't use this balance check in production.
 contract SpotSender {
     using PendingActions for PendingActions.Tracker;
 
-    // 60s is made up, nothing in HyperCore promises it
+    // Arbitrary timeout, not a HyperCore guarantee.
     uint256 public constant TIMEOUT = 60;
 
     error NotOwner();
@@ -41,11 +40,11 @@ contract SpotSender {
         amount = _amount;
         balBefore = _spotBal(_token);
         id = pendingId = tracker.record();
-        // not reverting here doesn't mean it was sent
+        // HyperCore processes the send later.
         CoreWriterLib.spotSend(to, _token, _amount);
     }
 
-    // false = haven't seen it yet, which isn't the same as failed
+    // False means no debit observed yet.
     function checkSettled() public returns (bool settled) {
         if (pendingId == 0) revert NothingPending();
         settled = uint256(_spotBal(token)) + amount <= balBefore;

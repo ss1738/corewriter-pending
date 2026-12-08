@@ -1,26 +1,26 @@
 # corewriter-pending
 
-CoreWriter actions on HyperEVM run later, on HyperCore. If one fails there, your transaction has already succeeded and you don't hear about it. This is a small library for noting down what you sent so you can check on it.
+CoreWriter actions run on HyperCore after the HyperEVM transaction succeeds. A failure there doesn't come back to your contract. This library tracks what you've sent while you wait to check the result.
 
-Each action is `Pending`, then `Settled` or `Rejected`. Note that `Rejected` only means you waited and never saw it happen. It's not HyperCore telling you it failed.
+Record an action as `Pending`, then mark it `Settled` when you observe its effect. `Rejected` means you stopped waiting, not that HyperCore confirmed a failure. Both are final states.
 
 ```solidity
 using PendingActions for PendingActions.Tracker;
 
 PendingActions.Tracker private tracker;
 
-// when sending
+// In the transaction that sends the action:
 uint256 id = tracker.record();
 CoreWriterLib.spotSend(to, token, amount);
 
-// some later tx
+// In a later transaction:
 if (effectObserved) tracker.markSettled(id);
 else tracker.markRejected(id, 60); // reverts if it's younger than 60s
 ```
 
-Working out `effectObserved` is your job (normally a precompile read), and so is access control. `SpotSender` in the test file does it by comparing its own spot balance before and after.
+You supply `effectObserved` and access control. The `SpotSender` example in [the test file](test/PendingActions.t.sol) checks its spot balance before and after a send.
 
-## Running it
+## Run the tests
 
 Needs Foundry.
 
@@ -30,10 +30,10 @@ git -C lib/hyper-evm-lib checkout e3cc676
 forge test
 ```
 
-## Caveats
+## Limitations
 
-Not audited, and it doesn't prove your accounting is right. It's only been run against the offline simulator in hyper-evm-lib, not testnet or mainnet. The 60s in the example is arbitrary.
+Not audited. Tested only with the offline hyper-evm-lib simulator, not on testnet or mainnet. The example's 60-second timeout is arbitrary; the library doesn't choose a safe timeout for you.
 
-Balance checks are weak evidence. Incoming transfers can hide a debit, and a send you gave up on can land late and make the next one look settled (`test_lateDebitFoolsNextSend`).
+Balance changes don't prove which action ran. Incoming transfers can hide a debit, and an expired send can land late and make the next send look settled (`test_lateDebitFoolsNextSend`). Don't use rejection alone to trigger a retry or refund.
 
 MIT licensed.

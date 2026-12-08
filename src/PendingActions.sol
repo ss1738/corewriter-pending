@@ -1,19 +1,14 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.20;
 
-// Keeps track of CoreWriter actions you haven't seen the result of yet.
-//
-// sendRawAction going through only means the action was emitted. HyperCore runs it later,
-// and if it fails there nothing comes back to your contract. So note it down when you send,
-// and go look at HyperCore state afterwards.
-//
-// This doesn't check anything for you and has no access control, that's on the caller.
+// Tracks CoreWriter actions while you wait to observe their effects on HyperCore.
+// The caller handles state checks and access control.
 library PendingActions {
     enum Status {
         None,
         Pending,
         Settled,
-        Rejected // really "never saw it happen". HyperCore didn't tell us it failed
+        Rejected // Stopped waiting; not a confirmed failure.
     }
 
     struct Action {
@@ -41,10 +36,8 @@ library PendingActions {
         t.actions[id].status = Status.Settled;
     }
 
-    // Stop waiting. Careful: this isn't proof the action failed. It could still land later,
-    // or it already did and your check missed it. Don't auto resend or refund off the back of it.
-    // No going back to Settled afterwards. Pick minAge yourself, I don't know a safe number
-    // (0 lets you reject straight away).
+    // Stop waiting permanently. The action may still land or your check may have missed it.
+    // Don't retry or refund based on this alone. The caller chooses minAge; 0 allows immediate rejection.
     function markRejected(Tracker storage t, uint256 id, uint256 minAge) internal {
         _requirePending(t, id);
         uint256 rejectableAt = t.actions[id].sentAt + minAge;
