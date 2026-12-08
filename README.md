@@ -26,11 +26,12 @@ After expiry, the example keeps an `unresolvedId` and blocks all new sends. Ther
 
 ## Run the tests
 
-Needs Foundry.
+Needs Foundry. CI uses Foundry 1.10.1, and `foundry.toml` pins Solc 0.8.39.
 
 ```sh
-git clone --recurse-submodules https://github.com/hyperliquid-dev/hyper-evm-lib lib/hyper-evm-lib
-git -C lib/hyper-evm-lib checkout e3cc676
+git clone https://github.com/hyperliquid-dev/hyper-evm-lib lib/hyper-evm-lib
+git -C lib/hyper-evm-lib checkout e3cc676b9cb4b3b28f4ca02b9ce1ebdbee74f320
+git -C lib/hyper-evm-lib submodule update --init --recursive
 forge test
 ```
 
