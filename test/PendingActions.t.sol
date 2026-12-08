@@ -20,10 +20,13 @@ contract SpotSender {
     error ZeroAmount();
     error SendAlreadyPending(uint256 id);
     error NothingPending();
+    error UnresolvedAction(uint256 id);
 
     address public immutable owner = msg.sender;
     PendingActions.Tracker private tracker;
     uint256 public pendingId;
+    // No reset: a timeout doesn't cancel the send or make this balance safe to reuse.
+    uint256 public unresolvedId;
     uint64 private token;
     uint64 private amount;
     uint64 private balBefore;
@@ -34,6 +37,7 @@ contract SpotSender {
     }
 
     function send(address to, uint64 _token, uint64 _amount) external onlyOwner returns (uint256 id) {
+        if (unresolvedId != 0) revert UnresolvedAction(unresolvedId);
         if (pendingId != 0) revert SendAlreadyPending(pendingId);
         if (_amount == 0) revert ZeroAmount(); // 0 would "settle" instantly
         token = _token;
@@ -56,7 +60,8 @@ contract SpotSender {
 
     function expire() external onlyOwner {
         if (checkSettled()) return; // one last look
-        tracker.markRejected(pendingId, TIMEOUT);
+        tracker.markExpired(pendingId, TIMEOUT);
+        unresolvedId = pendingId;
         pendingId = 0;
     }
 
@@ -112,28 +117,33 @@ contract PendingActionsTest is Test {
         assertFalse(sender.checkSettled());
         assertTrue(sender.isPending(id));
 
-        vm.expectPartialRevert(PendingActions.TooEarlyToReject.selector);
+        vm.expectPartialRevert(PendingActions.TooEarlyToExpire.selector);
         sender.expire();
 
         vm.warp(block.timestamp + sender.TIMEOUT());
         sender.expire();
 
         assertFalse(sender.isPending(id));
-        assertEq(uint8(sender.status(id)), uint8(PendingActions.Status.Rejected));
+        assertEq(uint8(sender.status(id)), uint8(PendingActions.Status.Expired));
+        assertEq(sender.unresolvedId(), id);
     }
 
-    // the catch: giving up on a send doesn't stop it landing later
-    function test_lateDebitFoolsNextSend() public {
-        sender.send(bob, HYPE, START_BAL + 1);
+    // Expiry leaves the old send unresolved, even if a debit appears later.
+    function test_lateDebitCannotReopenSender() public {
+        uint256 id = sender.send(bob, HYPE, START_BAL + 1);
         vm.warp(block.timestamp + sender.TIMEOUT());
         sender.expire();
 
-        uint256 next = sender.send(bob, HYPE, 1e8);
-        CoreSimulatorLib.forceSpotBalance(address(sender), HYPE, START_BAL - 1e8); // fake the late one
-
-        assertTrue(sender.checkSettled()); // wrong! the second send never ran
-        assertEq(uint8(sender.status(next)), uint8(PendingActions.Status.Settled));
-        assertEq(PrecompileLib.spotBalance(bob, HYPE).total, 0);
+        vm.expectRevert(abi.encodeWithSelector(SpotSender.UnresolvedAction.selector, id));
+        sender.send(bob, HYPE, 1e8);
+        CoreSimulatorLib.forceSpotBalance(address(sender), HYPE, START_BAL - 1e8);
+        vm.warp(block.timestamp + 1 days);
+        vm.expectRevert(abi.encodeWithSelector(SpotSender.UnresolvedAction.selector, id));
+        sender.send(bob, HYPE, 1e8);
+        vm.expectRevert(SpotSender.NothingPending.selector);
+        sender.checkSettled();
+        assertEq(sender.unresolvedId(), id);
+        assertEq(uint8(sender.status(id)), uint8(PendingActions.Status.Expired));
     }
 
     function test_reverts() public {
@@ -164,5 +174,28 @@ contract PendingActionsTest is Test {
         sender.expire();
 
         assertEq(uint8(sender.status(id)), uint8(PendingActions.Status.Settled));
+        assertEq(sender.unresolvedId(), 0);
+    }
+
+    function test_incomingTransferHidesCompletedSend() public {
+        uint256 id = sender.send(bob, HYPE, 1e8);
+        CoreSimulatorLib.nextBlock();
+        assertEq(PrecompileLib.spotBalance(bob, HYPE).total, 1e8);
+        CoreSimulatorLib.forceSpotBalance(address(sender), HYPE, START_BAL);
+        assertFalse(sender.checkSettled());
+        vm.warp(block.timestamp + sender.TIMEOUT());
+        sender.expire();
+        assertEq(uint8(sender.status(id)), uint8(PendingActions.Status.Expired));
+        assertEq(sender.unresolvedId(), id);
+    }
+
+    function test_unrelatedDebitFalselySettlesSend() public {
+        uint256 id = sender.send(bob, HYPE, 1e8);
+        CoreSimulatorLib.forceSpotBalance(address(sender), HYPE, START_BAL - 1e8);
+        vm.prank(bob);
+        assertTrue(sender.checkSettled());
+        assertEq(uint8(sender.status(id)), uint8(PendingActions.Status.Settled));
+        assertEq(PrecompileLib.spotBalance(bob, HYPE).total, 0);
+        assertEq(sender.unresolvedId(), 0);
     }
 }

@@ -8,7 +8,7 @@ library PendingActions {
         None,
         Pending,
         Settled,
-        Rejected // Stopped waiting; not a confirmed failure.
+        Expired // No effect observed within the timeout; not a confirmed failure.
     }
 
     struct Action {
@@ -22,7 +22,7 @@ library PendingActions {
     }
 
     error NotPending(uint256 id);
-    error TooEarlyToReject(uint256 id, uint256 rejectableAt);
+    error TooEarlyToExpire(uint256 id, uint256 expirableAt);
 
     // call this in the same tx as the send
     function record(Tracker storage t) internal returns (uint256 id) {
@@ -36,13 +36,14 @@ library PendingActions {
         t.actions[id].status = Status.Settled;
     }
 
-    // Stop waiting permanently. The action may still land or your check may have missed it.
-    // Don't retry or refund based on this alone. The caller chooses minAge; 0 allows immediate rejection.
-    function markRejected(Tracker storage t, uint256 id, uint256 minAge) internal {
+    // Call when the timeout passed without observing the effect. This only checks the age.
+    // The action may still land or your check may have missed it.
+    // Don't retry or refund based on this alone. The caller chooses minAge; 0 allows immediate expiry.
+    function markExpired(Tracker storage t, uint256 id, uint256 minAge) internal {
         _requirePending(t, id);
-        uint256 rejectableAt = t.actions[id].sentAt + minAge;
-        if (block.timestamp < rejectableAt) revert TooEarlyToReject(id, rejectableAt);
-        t.actions[id].status = Status.Rejected;
+        uint256 expirableAt = t.actions[id].sentAt + minAge;
+        if (block.timestamp < expirableAt) revert TooEarlyToExpire(id, expirableAt);
+        t.actions[id].status = Status.Expired;
     }
 
     function isPending(Tracker storage t, uint256 id) internal view returns (bool) {
