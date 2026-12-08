@@ -46,13 +46,29 @@ We haven't seen what a CoreWriter spot send looks like in that ledger. Ordinary 
 
 ## Observations
 
-`observe LABEL` records the latest block's number and hash, then checks that the RPC really runs an `eth_call` at an older block. Only then does it read contract and precompile state, all pinned to the captured block. It re-checks the L1 block precompile and the block hash afterwards. If any of that fails, the file says `incomplete`, holds no EVM values, and the command exits 3. It never falls back to latest.
+`observe LABEL --mode=...` is read-only. The mode must be given, and the script never switches from one to the other. A failed or partial read makes the result `incomplete`, with no EVM values, and the command exits 3.
 
-**On the default public RPC, every observation will be incomplete.** An archive node may not be enough either: the docs say precompile results are only recorded for calls actually made in each block ([RPC]). We haven't found an RPC that gives a complete snapshot on testnet; the complete path has only run against a local `anvil` with stand-in precompiles. So plan to judge a run from receipts, events and the info API.
+**Use `--mode=single-call` for the run.** It checks the code at the Multicall3 address, then makes one `eth_call` to `aggregate3` on latest state, which returns together: chain id, block number, timestamp, `owner`, `pendingId`, `unresolvedId`, `status(1)`, whether the contract exists on HyperCore, both USDC balances, the L1 block number, and what `checkSettled()` would return.
 
-The three info API responses are still recorded, each with its own `requestedAtMs` and `receivedAtMs`. **They are not atomic** with each other or with the EVM block. State can change between any two of them, so don't treat one file as a single instant.
+- It is a **single-call latest-state observation**. It is not historical, and you can't choose the block.
+- `blockNumber` and `blockTimestamp` are the node's execution context. On 2026-12-08 the public testnet RPC ran such calls with a number 1 or 2 above `eth_blockNumber`, and the block later produced with that number could have a different timestamp. Don't match them to a block. **No block hash is recorded**, and `blockhash(block.number)` wouldn't give one.
+- `checkSettled()` writes storage inside the simulation, so it is the last call in the batch. The recorded `status1` and `pendingId` are from before it. Nothing is persisted.
+- Any failed getter or precompile read, or any result of the wrong shape, makes the whole observation incomplete. The one accepted revert is `NothingPending` while `pendingId` is 0.
+
+**`--mode=historical`** captures the latest block's number and hash and pins every read to it. Before and after, it checks that the RPC runs an `eth_call` at an older block, that the L1 block precompile doesn't move, and that the hash is unchanged. **These are heuristics.** An unchanged L1 block number doesn't prove that precompile values belong to that block: a node could serve them from some other fixed state. The default public RPC fails the first check, so there every historical observation is incomplete. An archive node may not be enough either, because the docs say precompile results are only recorded for calls actually made in each block ([RPC]). It has only completed against a local `anvil`.
+
+In both modes the three info API responses are recorded separately, each with `requestedAtMs` and `receivedAtMs`. **They are not atomic** with each other or with the EVM result.
 
 The checks `send` makes before signing, and every dry run, read latest state. They are guards, not observations.
+
+### Why this Multicall3
+
+The address is `0xcA11bde05977b3631167028862bE2a173976CA11`. The script requires the code there to hash to `0xd5c15df687b16f2ff992fc8d767b4216323184a2bbc6ee2f9c398c318e770891`. Checked on 2026-12-08:
+
+- [mds1/multicall3](https://github.com/mds1/multicall3) (commit `b667d67ecfa5361a81e8f110234ce242613b0012`) lists chain 998 in `deployments.json`.
+- Running the init code from the signed deployment transaction in its README produces runtime code with that hash.
+- The code on testnet, and on Ethereum mainnet, has that hash.
+- `src/Multicall3.sol` built with Solc 0.8.12 and 10,000,000 optimizer runs matches it except for the metadata trailer.
 
 ## Transactions and recovery
 
@@ -74,10 +90,11 @@ The `.tx.json` file holds no key, but anyone who has it can broadcast that testn
 ## Script tests
 
 ```sh
-scripts/test-testnet.sh
+scripts/test-testnet.sh          # mocked, also run by CI
+scripts/test-testnet-anvil.sh    # local anvil with the real SpotSender
 ```
 
-Needs only bash and `jq`. `cast`, `forge` and `curl` are mocked, so there is no wallet, signer or network. CI doesn't run it yet.
+The first needs only bash and `jq`: `cast`, `forge` and `curl` are mocked. The second also needs Foundry and the README dependency setup. It injects code and storage into `anvil`, uses stand-ins for the precompiles and sends no transactions. Neither uses a wallet, signer or outside network. `scripts/fixtures/multicall3.runtime.hex` is the Multicall3 runtime code (MIT, mds1/multicall3).
 
 ## Prerequisites
 
@@ -112,23 +129,23 @@ export CONTRACT=0x...                           # "contract:" from the output
 **Transfer 2, by hand:** send 1 USDC (spot) from the owner to `$CONTRACT` on testnet HyperCore, with the testnet app or another `spotSend` client you control. This activates the contract and costs the owner 1 more USDC. The script doesn't do this step.
 
 ```sh
-scripts/testnet.sh observe funded               # api contractSpot: USDC total 1.0
+scripts/testnet.sh observe funded --mode=single-call      # contract USDC 100000000
 scripts/testnet.sh send                         # dry run
 scripts/testnet.sh send --broadcast             # tx 3, expect ActionRecorded id=1
-scripts/testnet.sh observe immediate            # straight away
+scripts/testnet.sh observe immediate --mode=single-call   # straight away
 sleep 30
-scripts/testnet.sh observe later
+scripts/testnet.sh observe later --mode=single-call
 scripts/testnet.sh check --broadcast            # tx 4
-scripts/testnet.sh observe final
+scripts/testnet.sh observe final --mode=single-call
 ```
 
 Expected if the integration works:
 
 - tx 3 succeeds and emits `ActionRecorded`. This shows only that the EVM side ran and the action was emitted.
 - `immediate`: either result is acceptable. HyperCore may or may not have processed the action, and the info API may not be at the same point as the EVM.
-- `later`: the info API shows the contract at 0.9 USDC, and the ledger has one outgoing entry for 0.1 USDC to the recipient besides the incoming funding.
-- tx 4 emits `ActionSettled id=1`. The receipt is the evidence of the status change.
-- Only if a snapshot is complete: `later` has `contractUsdcRaw` `90000000` and `simulatedCheckSettled` `true`, and `final` has `status1` `2`.
+- `later`: `contractUsdcRaw` is `90000000`, `simulatedCheckSettled` is `true`, `status1` is still `1`, and the ledger has one outgoing entry for 0.1 USDC to the recipient besides the incoming funding.
+- tx 4 emits `ActionSettled id=1`.
+- `final`: `status1` is `2`, `pendingId` is `0`, and `simulatedCheckSettled` is `reverted: NothingPending`.
 
 If the recipient is the owner, compare the owner's balance only if nothing else touched it. The 0.9 USDC left in the contract stays there.
 
@@ -144,13 +161,13 @@ Uses the documented rejection of an account that doesn't exist on HyperCore. Cos
 scripts/testnet.sh deploy --broadcast           # new contract, do NOT fund it
 export CONTRACT=0x...
 EXPECT_REJECT=1 scripts/testnet.sh send --broadcast
-scripts/testnet.sh observe rejected
+scripts/testnet.sh observe rejected --mode=single-call
 sleep 90                                        # TIMEOUT is 60s of block time
 scripts/testnet.sh expire --broadcast
-scripts/testnet.sh observe expired
+scripts/testnet.sh observe expired --mode=single-call
 ```
 
-Expected: the `expire` receipt has `ActionExpired id=1`, and there is no outgoing ledger entry. With a complete snapshot, `status1` is `3` and `unresolvedId` is `1`.
+Expected: the `expire` receipt has `ActionExpired id=1`, `status1` is `3`, `unresolvedId` is `1`, and there is no outgoing ledger entry.
 
 What it shows: the example expires and quarantines when it sees no debit. The balance was zero throughout, so the balance check can't show *why*. "HyperCore rejected it" rests on the documentation and the missing ledger entry. If an outgoing entry appears, record that: it contradicts the documented behaviour.
 
@@ -160,7 +177,7 @@ Other failing sends (such as sending more than the balance) are left to the simu
 
 Practical, because the status check is a manual step. Costs 2 USDC for activation and funding plus the 0.1 sent back, and the contract's remaining 1 USDC is stuck for good.
 
-Run case 1 on a new contract up to tx 3. Before `check`, send 0.1 USDC from the owner to the contract by hand, then `observe topped-up`, `check --broadcast`, wait 90 seconds, `expire --broadcast`, `observe expired`.
+Run case 1 on a new contract up to tx 3. Before `check`, send 0.1 USDC from the owner to the contract by hand, then `observe topped-up --mode=single-call`, `check --broadcast`, wait 90 seconds, `expire --broadcast`, `observe expired --mode=single-call`.
 
 Expected: `check` emits nothing and `expire` emits `ActionExpired`, although the ledger shows the outgoing 0.1. That demonstrates the false negative the README describes. If the incoming transfer lands after your check, the result is inconclusive.
 
@@ -174,6 +191,7 @@ Record these as inconclusive, not as pass or fail:
 - `check` returns false: nothing seen yet, not a failure.
 - `Expired`: no debit seen in time, not proof the send failed.
 - An API error, or a transaction with unknown outcome (exit 4). Don't resend. Use `receipt` first.
-- A claim that depends on EVM state at a particular block, when that observation is incomplete.
+- A claim that depends on EVM state, when that observation is incomplete.
+- A claim that depends on knowing which block a single-call observation saw.
 
 An EVM revert on `send`, `check` or `expire` that the dry run didn't predict is an integration finding. Record it and stop.

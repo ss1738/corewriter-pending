@@ -25,3 +25,5 @@ jobs:
           git -C lib/hyper-evm-lib submodule update --init --recursive
       - name: Run tests
         run: forge test -vvv
+      - name: Test testnet script (mocked)
+        run: scripts/test-testnet.sh

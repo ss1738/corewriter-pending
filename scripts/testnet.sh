@@ -19,16 +19,22 @@ TOKEN_INFO=0x000000000000000000000000000000000000080C
 USER_EXISTS=0x0000000000000000000000000000000000000810
 L1_BLOCK=0x0000000000000000000000000000000000000809
 NUMBER_PROBE=0x4360005260206000f3   # initcode that returns block.number
+MULTICALL3=0xcA11bde05977b3631167028862bE2a173976CA11
+MULTICALL3_CODEHASH=0xd5c15df687b16f2ff992fc8d767b4216323184a2bbc6ee2f9c398c318e770891 # see docs
+NOTHING_PENDING=0x175c1aea          # SpotSender.NothingPending()
 TARGET=test/PendingActions.t.sol:SpotSender
 
 usage() {
   cat <<'U'
 usage: scripts/testnet.sh <command> [--broadcast]
+       scripts/testnet.sh observe LABEL --mode=single-call|historical
 
   preflight       read-only: network, token, owner and recipient checks
   deploy          deploy a new SpotSender
   send            send AMOUNT raw USDC from CONTRACT to RECIPIENT (one per contract)
-  observe LABEL   read-only: block-pinned EVM snapshot plus info API responses
+  observe LABEL   read-only EVM observation plus info API responses. --mode is required:
+                    single-call  one eth_call on latest state through Multicall3
+                    historical   reads pinned to a captured block (incomplete on the public RPC)
   receipt [HASH]  read-only: fetch receipts for saved transactions (all unresolved if no HASH)
   check           call checkSettled()
   expire          call expire()
@@ -304,36 +310,36 @@ block_honoured() { # block
   [[ "$v" == "$1" ]]
 }
 
-no_snapshot() { echo "$1"; return 1; }
+no_result() { echo "$1"; return 1; }
 
 # prints the EVM values at block $1 as JSON, or the reason they can't be trusted and fails.
 # runs inside `if`, where set -e is off, so every read checks its own result
 snapshot() { # block hash
   local n=$1 want_hash=$2 l1a l1b code on_owner pending unresolved status1 sim c_exists c_bal r_bal again
-  block_honoured $((n - 10)) || no_snapshot "RPC did not execute an eth_call at an older block" || return 1
+  block_honoured $((n - 10)) || no_result "RPC did not execute an eth_call at an older block" || return 1
   PIN=$n
-  l1a=$(call "$L1_BLOCK" 0x) || no_snapshot "L1 block precompile unavailable at block $n" || return 1
-  code=$(cast code --rpc-url "$RPC_URL" --block "$n" "$CONTRACT") || no_snapshot "code unavailable at block $n" || return 1
-  [[ "$code" != 0x ]] || no_snapshot "no code at CONTRACT in block $n" || return 1
-  on_owner=$(call "$CONTRACT" 'owner()(address)') || no_snapshot "owner() unavailable" || return 1
-  [[ "$(tr 'A-F' 'a-f' <<<"$on_owner")" == "$(tr 'A-F' 'a-f' <<<"$OWNER")" ]] || no_snapshot "OWNER is not the contract owner" || return 1
-  pending=$(read_uint 'pendingId()(uint256)') || no_snapshot "pendingId() unavailable" || return 1
-  unresolved=$(read_uint 'unresolvedId()(uint256)') || no_snapshot "unresolvedId() unavailable" || return 1
-  status1=$(read_uint 'status(uint256)(uint8)' 1) || no_snapshot "status(1) unavailable" || return 1
+  l1a=$(call "$L1_BLOCK" 0x) || no_result "L1 block precompile unavailable at block $n" || return 1
+  code=$(cast code --rpc-url "$RPC_URL" --block "$n" "$CONTRACT") || no_result "code unavailable at block $n" || return 1
+  [[ "$code" != 0x ]] || no_result "no code at CONTRACT in block $n" || return 1
+  on_owner=$(call "$CONTRACT" 'owner()(address)') || no_result "owner() unavailable" || return 1
+  [[ "$(tr 'A-F' 'a-f' <<<"$on_owner")" == "$(tr 'A-F' 'a-f' <<<"$OWNER")" ]] || no_result "OWNER is not the contract owner" || return 1
+  pending=$(read_uint 'pendingId()(uint256)') || no_result "pendingId() unavailable" || return 1
+  unresolved=$(read_uint 'unresolvedId()(uint256)') || no_result "unresolvedId() unavailable" || return 1
+  status1=$(read_uint 'status(uint256)(uint8)' 1) || no_result "status(1) unavailable" || return 1
   # eth_call only: what checkSettled() would return. a revert is a result, any other error is not
   if ! sim=$(call --from "$OWNER" "$CONTRACT" 'checkSettled()(bool)' 2>&1); then
-    [[ "$sim" == *"execution reverted"* ]] || no_snapshot "checkSettled() simulation failed" || return 1
+    [[ "$sim" == *"execution reverted"* ]] || no_result "checkSettled() simulation failed" || return 1
     sim="call reverted: $sim"
   fi
-  c_exists=$(exists_on_core "$CONTRACT") || no_snapshot "user exists precompile unavailable" || return 1
-  c_bal=$(core_usdc "$CONTRACT") || no_snapshot "contract balance unavailable" || return 1
-  r_bal=$(core_usdc "$RECIPIENT") || no_snapshot "recipient balance unavailable" || return 1
+  c_exists=$(exists_on_core "$CONTRACT") || no_result "user exists precompile unavailable" || return 1
+  c_bal=$(core_usdc "$CONTRACT") || no_result "contract balance unavailable" || return 1
+  r_bal=$(core_usdc "$RECIPIENT") || no_result "recipient balance unavailable" || return 1
   sleep "$PRECOMPILE_WAIT"
-  l1b=$(call "$L1_BLOCK" 0x) || no_snapshot "L1 block precompile unavailable on re-read" || return 1
-  [[ "$l1a" == "$l1b" ]] || no_snapshot "precompile values moved between reads, so they are not from block $n" || return 1
-  block_honoured $((n - 10)) || no_snapshot "RPC stopped executing at older blocks" || return 1
-  again=$(cast block "$n" --rpc-url "$RPC_URL" --json | jq -er '(.data // .).hash') || no_snapshot "could not re-read block $n" || return 1
-  [[ "$again" == "$want_hash" ]] || no_snapshot "block hash changed" || return 1
+  l1b=$(call "$L1_BLOCK" 0x) || no_result "L1 block precompile unavailable on re-read" || return 1
+  [[ "$l1a" == "$l1b" ]] || no_result "precompile values moved between reads, so they are not from block $n" || return 1
+  block_honoured $((n - 10)) || no_result "RPC stopped executing at older blocks" || return 1
+  again=$(cast block "$n" --rpc-url "$RPC_URL" --json | jq -er '(.data // .).hash') || no_result "could not re-read block $n" || return 1
+  [[ "$again" == "$want_hash" ]] || no_result "block hash changed" || return 1
   jq -n --arg pendingId "$pending" --arg unresolvedId "$unresolved" --arg status1 "$status1" --arg sim "$sim" \
     --arg l1 "$l1a" --arg cExists "$c_exists" --arg cBal "$c_bal" --arg rBal "$r_bal" \
     '{pendingId:$pendingId, unresolvedId:$unresolvedId, status1:$status1, simulatedCheckSettled:$sim,
@@ -352,45 +358,172 @@ api_read() { # request body -> response with its own timestamps
   fi
 }
 
+# strict decoding: anything unexpected is a failure, never a default
+uint64_of() { # one 32 byte word that fits uint64
+  [[ "$1" =~ ^0x0{48}[0-9a-f]{16}$ ]] || return 1
+  cast to-dec "0x${1:50}"
+}
+bool_of() {
+  [[ "$1" =~ ^0x0{63}[01]$ ]] || return 1
+  if [[ "$1" == *1 ]]; then echo true; else echo false; fi
+}
+address_of() {
+  [[ "$1" =~ ^0x0{24}[0-9a-f]{40}$ ]] || return 1
+  echo "0x${1:26}"
+}
+spot_total_of() { # (total, hold, entryNtl)
+  [[ "$1" =~ ^0x[0-9a-f]{192}$ ]] || return 1
+  uint64_of "0x${1:66:64}" >/dev/null || return 1
+  uint64_of "0x${1:130:64}" >/dev/null || return 1
+  uint64_of "0x${1:2:64}"
+}
+
+batch_add() { # target, then cast arguments that print the calldata
+  local d
+  d=$(cast "${@:2}") || return 1
+  list="${list:+$list,}($1,true,$d)"
+}
+
+# one eth_call on latest state. prints the result as JSON, or the reason there is none and fails.
+# runs inside `if`, where set -e is off, so every step checks its own result
+single_call() {
+  local code codehash list="" data out decoded entry re s d i
+  local ok=() ret=()
+  local names=(chainId blockNumber timestamp owner pendingId unresolvedId status1 contractExists contractSpot recipientSpot l1Block checkSettled)
+
+  code=$(cast code --rpc-url "$RPC_URL" "$MULTICALL3") || no_result "could not read Multicall3 code" || return 1
+  codehash=$(cast keccak "$code") || no_result "could not hash Multicall3 code" || return 1
+  [[ "$codehash" == "$MULTICALL3_CODEHASH" ]] || no_result "code at the Multicall3 address is not the verified runtime" || return 1
+
+  # checkSettled() writes storage inside the simulation, so it must stay LAST, after every getter
+  batch_add "$MULTICALL3" calldata 'getChainId()' &&
+    batch_add "$MULTICALL3" calldata 'getBlockNumber()' &&
+    batch_add "$MULTICALL3" calldata 'getCurrentBlockTimestamp()' &&
+    batch_add "$CONTRACT" calldata 'owner()' &&
+    batch_add "$CONTRACT" calldata 'pendingId()' &&
+    batch_add "$CONTRACT" calldata 'unresolvedId()' &&
+    batch_add "$CONTRACT" calldata 'status(uint256)' 1 &&
+    batch_add "$USER_EXISTS" abi-encode 'f(address)' "$CONTRACT" &&
+    batch_add "$SPOT_BALANCE" abi-encode 'f(address,uint64)' "$CONTRACT" "$USDC" &&
+    batch_add "$SPOT_BALANCE" abi-encode 'f(address,uint64)' "$RECIPIENT" "$USDC" &&
+    list="$list,($L1_BLOCK,true,0x)" &&
+    batch_add "$CONTRACT" calldata 'checkSettled()' || no_result "could not build the batch" || return 1
+
+  data=$(cast calldata 'aggregate3((address,bool,bytes)[])' "[$list]") || no_result "could not encode the batch" || return 1
+  out=$(cast call --rpc-url "$RPC_URL" "$MULTICALL3" "$data") || no_result "the batch eth_call failed" || return 1
+  decoded=$(cast abi-decode 'f()((bool,bytes)[])' "$out") || no_result "could not decode the batch result" || return 1
+
+  entry='\((true|false), 0x[0-9a-f]*\)'
+  re="^\\[${entry}(, ${entry})*\\]\$"
+  [[ "$decoded" =~ $re ]] || no_result "malformed batch result" || return 1
+  while read -r s d; do
+    ok+=("$s")
+    ret+=("$d")
+  done < <(grep -oE '(true|false), 0x[0-9a-f]*' <<<"$decoded" | tr -d ',')
+  ((${#ret[@]} == ${#names[@]})) || no_result "expected ${#names[@]} results, got ${#ret[@]}" || return 1
+  for ((i = 0; i < ${#names[@]} - 1; i++)); do
+    [[ "${ok[i]}" == true ]] || no_result "subcall failed: ${names[i]}" || return 1
+  done
+
+  local chain number stamp on_owner pending unresolved status1 c_exists c_bal r_bal l1 sim
+  chain=$(uint64_of "${ret[0]}") || no_result "malformed chainId" || return 1
+  number=$(uint64_of "${ret[1]}") || no_result "malformed blockNumber" || return 1
+  stamp=$(uint64_of "${ret[2]}") || no_result "malformed timestamp" || return 1
+  on_owner=$(address_of "${ret[3]}") || no_result "malformed owner" || return 1
+  pending=$(uint64_of "${ret[4]}") || no_result "malformed pendingId" || return 1
+  unresolved=$(uint64_of "${ret[5]}") || no_result "malformed unresolvedId" || return 1
+  status1=$(uint64_of "${ret[6]}") || no_result "malformed status1" || return 1
+  c_exists=$(bool_of "${ret[7]}") || no_result "malformed contractExists" || return 1
+  c_bal=$(spot_total_of "${ret[8]}") || no_result "malformed contractSpot" || return 1
+  r_bal=$(spot_total_of "${ret[9]}") || no_result "malformed recipientSpot" || return 1
+  l1=$(uint64_of "${ret[10]}") || no_result "malformed l1Block" || return 1
+
+  [[ "$chain" == "$CHAIN_ID" ]] || no_result "batch ran on chain $chain" || return 1
+  [[ "$on_owner" == "$(tr 'A-F' 'a-f' <<<"$OWNER")" ]] || no_result "OWNER is not the contract owner" || return 1
+  ((status1 <= 3)) || no_result "status1 out of range" || return 1
+
+  if [[ "${ok[11]}" == true ]]; then
+    sim=$(bool_of "${ret[11]}") || no_result "malformed checkSettled result" || return 1
+    [[ "$pending" != 0 ]] || no_result "checkSettled succeeded with nothing pending" || return 1
+  else
+    [[ "${ret[11]}" == "$NOTHING_PENDING" ]] || no_result "subcall failed: checkSettled" || return 1
+    [[ "$pending" == 0 ]] || no_result "NothingPending although pendingId is $pending" || return 1
+    sim="reverted: NothingPending"
+  fi
+
+  jq -n --argjson number "$number" --argjson stamp "$stamp" --arg pendingId "$pending" --arg unresolvedId "$unresolved" \
+    --arg status1 "$status1" --arg sim "$sim" --arg l1 "$l1" --arg cExists "$c_exists" --arg cBal "$c_bal" --arg rBal "$r_bal" \
+    '{blockNumber:$number, blockTimestamp:$stamp,
+      values:{pendingId:$pendingId, unresolvedId:$unresolvedId, status1:$status1, simulatedCheckSettled:$sim,
+              l1BlockPrecompile:$l1, contractExists:$cExists, contractUsdcRaw:$cBal, recipientUsdcRaw:$rBal}}'
+}
+
+# never falls back to the other mode
+observe_single_call() {
+  local result assurance
+  assurance="one eth_call on latest state: EVM values share that call. blockNumber and blockTimestamp are the node's execution context, which may not be a produced block, so no hash is recorded"
+  if result=$(single_call); then
+    jq -n --arg a "$assurance" --argjson r "$result" \
+      '{status:"complete", reason:null, assurance:$a, blockNumber:$r.blockNumber, blockTimestamp:$r.blockTimestamp,
+        blockHash:null, values:$r.values}'
+  else
+    jq -n --arg a "$assurance" --arg reason "$result" \
+      '{status:"incomplete", reason:$reason, assurance:$a, blockNumber:null, blockTimestamp:null, blockHash:null, values:null}'
+  fi
+}
+
+observe_historical() {
+  local head n hash stamp evm=complete reason="" values assurance
+  assurance="heuristic: the RPC ran an eth_call at an older block number and the L1 block precompile did not move between reads. Neither proves that precompile values belong to this block"
+  head=$(cast block latest --rpc-url "$RPC_URL" --json | jq -ec '.data // .') || die "could not capture a block" # newer cast wraps this in .data
+  n=$(cast to-dec "$(jq -er .number <<<"$head")") || die "could not capture a block number"
+  hash=$(jq -er .hash <<<"$head") || die "could not capture a block hash"
+  stamp=$(jq -er .timestamp <<<"$head") || die "could not capture a block timestamp"
+  if ! values=$(snapshot "$n" "$hash"); then evm=incomplete reason=$values values=null; fi
+  jq -n --arg evm "$evm" --arg reason "$reason" --arg a "$assurance" --argjson n "$n" --arg hash "$hash" \
+    --argjson stamp "$(cast to-dec "$stamp")" --argjson values "$values" \
+    '{status:$evm, reason:(if $reason == "" then null else $reason end), assurance:$a,
+      blockNumber:$n, blockTimestamp:$stamp, blockHash:$hash, values:$values}'
+}
+
 cmd_observe() {
   local label=${1:-}
   [[ "$label" =~ ^[a-z0-9-]+$ ]] || die "observe needs a LABEL (lowercase, digits, dashes)"
   need_address OWNER
   need_address CONTRACT
   need_address RECIPIENT
-  local head n hash stamp evm values reason="" c_state r_state ledger f
-  head=$(cast block latest --rpc-url "$RPC_URL" --json | jq -ec '.data // .') # newer cast wraps this in .data
-  n=$(cast to-dec "$(jq -er .number <<<"$head")")
-  hash=$(jq -er .hash <<<"$head")
-  stamp=$(jq -er .timestamp <<<"$head")
-  if values=$(snapshot "$n" "$hash"); then evm=complete; else evm=incomplete reason=$values values=null; fi
+  local evm c_state r_state ledger f mode_name
+  case "$MODE" in
+    single-call) mode_name=single-call-latest; evm=$(observe_single_call) ;;
+    historical) mode_name=historical-pinned; evm=$(observe_historical) ;;
+  esac
   c_state=$(api_read "{\"type\":\"spotClearinghouseState\",\"user\":\"$CONTRACT\"}")
   r_state=$(api_read "{\"type\":\"spotClearinghouseState\",\"user\":\"$RECIPIENT\"}")
   ledger=$(api_read "{\"type\":\"userNonFundingLedgerUpdates\",\"user\":\"$CONTRACT\",\"startTime\":0}")
-  f=$(out_file "observe-$label")
-  jq -n --arg contract "$CONTRACT" --arg recipient "$RECIPIENT" \
-    --argjson n "$n" --arg hash "$hash" --arg stamp "$stamp" \
-    --arg evm "$evm" --arg reason "$reason" --argjson values "$values" \
-    --argjson c "$c_state" --argjson r "$r_state" --argjson l "$ledger" \
-    '{status: (if $evm == "complete" and $c.ok and $r.ok and $l.ok then "complete" else "incomplete" end),
-      atomic: false,
-      contract:$contract, recipient:$recipient,
-      evmSnapshot:{status:$evm, reason:(if $reason == "" then null else $reason end),
-                   blockNumber:$n, blockHash:$hash, blockTimestamp:$stamp, values:$values},
+  f=$(out_file "observe-$label-$MODE")
+  jq -n --arg mode "$mode_name" --arg contract "$CONTRACT" --arg recipient "$RECIPIENT" \
+    --argjson evm "$evm" --argjson c "$c_state" --argjson r "$r_state" --argjson l "$ledger" \
+    '{status: (if $evm.status == "complete" and $c.ok and $r.ok and $l.ok then "complete" else "incomplete" end),
+      mode:$mode, atomic:false, contract:$contract, recipient:$recipient, evm:$evm,
       api:{contractSpot:$c, recipientSpot:$r, contractLedger:$l}}' >"$f"
   jq 'del(.api.recipientSpot)' "$f"
   echo "saved: $f"
   if [[ "$(jq -r .status "$f")" != complete ]]; then
-    echo "OBSERVATION INCOMPLETE${reason:+: $reason}" >&2
+    echo "OBSERVATION INCOMPLETE: $(jq -r '.evm.reason // "an info API request failed"' "$f")" >&2
     exit 3
   fi
 }
 
 BROADCAST=0
+MODE=""
 ARGS=()
 for a in "$@"; do
   case "$a" in
     --broadcast) BROADCAST=1 ;;
+    --mode=single-call | --mode=historical)
+      [[ -z "$MODE" ]] || die "give --mode once"
+      MODE=${a#--mode=}
+      ;;
     -h | --help) usage; exit 0 ;;
     -*) die "unknown option. This script takes no key or signer flags, see --help" ;;
     *) ARGS+=("$a") ;;
@@ -403,6 +536,11 @@ case "$CMD" in
   receipt) ((${#ARGS[@]} <= 2)) || die "usage: receipt [HASH]" ;;
   *) usage >&2; exit 1 ;;
 esac
+if [[ "$CMD" == observe ]]; then
+  [[ -n "$MODE" ]] || die "observe needs --mode=single-call or --mode=historical"
+else
+  [[ -z "$MODE" ]] || die "--mode only applies to observe"
+fi
 cd "$(dirname "$0")/.."
 prepare_run_dir
 for t in cast forge jq curl; do command -v "$t" >/dev/null || die "$t not found"; done

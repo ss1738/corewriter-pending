@@ -27,10 +27,34 @@ case $cmd in
   chain-id) echo "${MOCK_CHAIN:-998}" ;;
   to-dec) printf '%d\n' "$1" ;;
   abi-encode) echo "0xenc$last" ;;
+  calldata) if [[ $1 == aggregate3* ]]; then echo 0xbatch; else echo "0xsel_${1%%(*}"; fi ;;
   abi-decode)
-    if [[ $1 == *string* ]]; then echo '("USDC", [], 0, 0x0, 0x0, 8, 8, -2)'; else echo '100000000 [1e8]'; fi ;;
+    if [[ $1 == *'(bool,bytes)[]'* ]]; then
+      [[ -n ${MOCK_GARBAGE:-} ]] && { echo "$MOCK_GARBAGE"; exit; }
+      w() { printf '0x%064x' "$1"; }
+      spot="0x$(printf '%064x%064x%064x' 90000000 0 0)"
+      owner=$(tr 'A-F' 'a-f' <<<"${MOCK_OWNER:-$OWNER}")
+      data=("$(w "${MOCK_BATCH_CHAIN:-998}")" "$(w 500)" "$(w 600)" "0x000000000000000000000000${owner:2}"
+        "$(w "${MOCK_PENDING:-1}")" "$(w 0)" "$(w "${MOCK_STATUS1:-1}")" "$(w 1)" "$spot" "$spot" "$(w 7)" "$(w 1)")
+      out=
+      for i in "${!data[@]}"; do
+        s=true d=${data[i]}
+        [[ ${MOCK_FAIL_AT:-} == "$i" ]] && s=false d=0x
+        [[ ${MOCK_EMPTY_AT:-} == "$i" ]] && d=0x
+        [[ ${MOCK_HUGE_AT:-} == "$i" ]] && d="0x$(printf 'f%.0s' {1..64})"
+        [[ $i == 11 && -n ${MOCK_SIM_REVERT:-} ]] && s=false d=$MOCK_SIM_REVERT
+        [[ $i == 11 && -n ${MOCK_DROP:-} ]] && continue
+        out="$out${out:+, }($s, $d)"
+      done
+      echo "[$out]"
+    elif [[ $1 == *string* ]]; then echo '("USDC", [], 0, 0x0, 0x0, 8, 8, -2)'; else echo '100000000 [1e8]'; fi ;;
   sig-event) case $1 in *Recorded*) echo 0xaa ;; *Settled*) echo 0xbb ;; *) echo 0xcc ;; esac ;;
-  keccak) echo "$HASH" ;;
+  keccak)
+    case $1 in
+      0xmc3code) echo 0xd5c15df687b16f2ff992fc8d767b4216323184a2bbc6ee2f9c398c318e770891 ;;
+      0xmc3other) echo 0xbad ;;
+      *) echo "$HASH" ;;
+    esac ;;
   balance) echo 1 ;;
   estimate) echo 100 ;;
   block)
@@ -38,8 +62,14 @@ case $cmd in
     [[ $1 != latest && -n ${MOCK_HASH_CHANGES:-} ]] && h=0xother
     j='{"number":"0x64","hash":"'$h'","timestamp":"0x1"}'
     if [[ -n ${MOCK_ENVELOPE:-} ]]; then echo "{\"schema_version\":1,\"data\":$j}"; else echo "$j"; fi ;;
-  code) echo "${MOCK_CODE:-0x6000}" ;;
+  code)
+    if [[ $* == *0xcA11* ]]; then echo "${MOCK_MC3_CODE:-0xmc3code}"; else echo "${MOCK_CODE:-0x6000}"; fi ;;
   call)
+    if [[ $* == *0xcA11* ]]; then
+      [[ -n ${MOCK_BATCH_ERROR:-} ]] && { echo 'Error: request timed out' >&2; exit 1; }
+      echo 0xbatchresult
+      exit
+    fi
     if ((create)); then # block.number probe
       [[ ${MOCK_RPC:-} == errors ]] && { echo 'Error: historical state unsupported' >&2; exit 1; }
       if [[ ${MOCK_RPC:-} == ignores ]]; then printf '0x%x\n' 101; else printf '0x%x\n' "$block"; fi
@@ -164,12 +194,16 @@ bad "contract already sent" MOCK_USED=2 send
 bad "recipient is contract" RECIPIENT="$CONTRACT" send
 bad "no code at contract" MOCK_CODE=0x ACCOUNT=a check --broadcast
 bad "unknown command" drain
-bad "bad observe label" observe ../x
+bad "bad observe label" observe ../x --mode=historical
+bad "observe without a mode" observe x
+bad "unknown mode" observe x --mode=auto
+bad "two modes" observe x --mode=single-call --mode=historical
+bad "mode on another command" ACCOUNT=a send --broadcast --mode=single-call
 
 # --- wrong chain: nothing after the chain id check
-for c in preflight deploy send check expire receipt "observe x"; do
+for c in preflight deploy send check expire receipt "observe x --mode=historical" "observe x --mode=single-call"; do
   fresh
-  # shellcheck disable=SC2086 # "observe x" is two arguments
+  # shellcheck disable=SC2086 # the observe entries are several arguments
   run MOCK_CHAIN=999 ACCOUNT=a $c
   ok "chain 999 $c: refused" not rc 0
   ok "chain 999 $c: only asked for chain id" test "$(grep -cvE '^cast chain-id' "$MOCK_LOG")" = 0
@@ -251,28 +285,32 @@ ok "unknown hash refused" rc 1
 ok "unknown hash never queried" not logged "$KEY"
 
 # --- observations are pinned to one block
-fresh; run observe good
+fresh; run observe good --mode=historical
 ok "observe: complete" rc 0
 ok "observe: status" is .status complete
-ok "observe: block number and hash" is '"\(.evmSnapshot.blockNumber) \(.evmSnapshot.blockHash)"' "100 0xb10c"
+ok "observe: mode label" is .mode historical-pinned
+ok "observe: checks are called heuristic" is '.evm.assurance | startswith("heuristic")' true
+ok "observe: no multicall in historical mode" not logged '0xcA11'
+ok "observe: block number and hash" is '"\(.evm.blockNumber) \(.evm.blockHash)"' "100 0xb10c"
 ok "observe: not atomic is recorded" is .atomic false
 ok "observe: api responses timestamped" is '[.api[] | .requestedAtMs <= .receivedAtMs] | length' 3
 ok "observe: no state read without --block" test "$(grep -E '^cast (call|code)' "$MOCK_LOG" | grep -cvE -- '--block (100|90) ')" = 0
 ok "observe: older block probed" logged '^cast call .*--block 90 --create'
 ok "observe: writes nothing" wrote_nothing
 
-fresh; run MOCK_ENVELOPE=1 observe wrapped
+fresh; run MOCK_ENVELOPE=1 observe wrapped --mode=historical
 ok "observe: wrapped block JSON" rc 0
 
-fresh; run MOCK_SIM=revert observe reverted
+fresh; run MOCK_SIM=revert observe reverted --mode=historical
 ok "observe: a revert is a result" rc 0
 
 incomplete() { # description VAR=value
-  fresh; run "$2" observe bad
+  fresh; run "$2" observe bad --mode=historical
   ok "$1: rc 3" rc 3
   ok "$1: marked incomplete" is .status incomplete
-  ok "$1: no EVM values kept" is .evmSnapshot.values null
-  ok "$1: reason recorded" not is .evmSnapshot.reason null
+  ok "$1: no EVM values kept" is .evm.values null
+  ok "$1: reason recorded" not is .evm.reason null
+  ok "$1: no switch to single-call" not logged '0xcA11'
   ok "$1: api still recorded" is .api.contractLedger.ok true
 }
 incomplete "RPC ignores block" MOCK_RPC=ignores
@@ -284,10 +322,62 @@ incomplete "simulation RPC error" MOCK_SIM=rpcerror
 incomplete "block hash changes" MOCK_HASH_CHANGES=1
 incomplete "no code in block" MOCK_CODE=0x
 
-fresh; run MOCK_API_FAILS=1 observe noapi
+fresh; run MOCK_API_FAILS=1 observe noapi --mode=historical
 ok "api failure: rc 3" rc 3
-ok "api failure: EVM part still complete" is .evmSnapshot.status complete
+ok "api failure: EVM part still complete" is .evm.status complete
 ok "api failure: error recorded" is .api.contractSpot.ok false
+
+# --- single-call mode
+fresh; run observe one --mode=single-call
+ok "single: complete" rc 0
+ok "single: mode label" is .mode single-call-latest
+ok "single: not atomic with the API" is .atomic false
+ok "single: block and timestamp from the batch" is '"\(.evm.blockNumber) \(.evm.blockTimestamp)"' "500 600"
+ok "single: no block hash" is .evm.blockHash null
+ok "single: values" is '"\(.evm.values.pendingId) \(.evm.values.status1) \(.evm.values.simulatedCheckSettled) \(.evm.values.contractUsdcRaw)"' "1 1 true 90000000"
+ok "single: exactly one eth_call" test "$(count '^cast call ')" = 1
+ok "single: not pinned or historical" not logged '(--block|^cast block)'
+ok "single: writes nothing" wrote_nothing
+ok "single: api timestamped" is '[.api[] | .requestedAtMs <= .receivedAtMs] | length' 3
+batch=$(grep -E '^cast calldata aggregate3' "$MOCK_LOG")
+order=$(grep -oE '0xsel_[A-Za-z0-9]+|0xenc[0-9a-fA-Fx]+|,0x\)' <<<"$batch" | sed -E 's/0xsel_//; s/^0xenc.*/precompile/; s/^,0x\)$/l1/' | tr '\n' ' ')
+ok "single: call order" test "$order" = "getChainId getBlockNumber getCurrentBlockTimestamp owner pendingId unresolvedId status precompile precompile precompile l1 checkSettled "
+ok "single: checkSettled is last" grep -qE "\($CONTRACT,true,0xsel_checkSettled\)\]\$" <<<"$batch"
+
+fresh; run MOCK_PENDING=0 MOCK_SIM_REVERT=0x175c1aea observe idle --mode=single-call
+ok "single: NothingPending is a result" rc 0
+ok "single: NothingPending recorded" is .evm.values.simulatedCheckSettled "reverted: NothingPending"
+
+fails_closed() { # description reason-fragment VAR=value...
+  local d=$1 why=$2
+  shift 2
+  fresh; run "$@" observe bad --mode=single-call
+  ok "$d: rc 3" rc 3
+  ok "$d: marked incomplete" is .status incomplete
+  ok "$d: no values or block" is '"\(.evm.values) \(.evm.blockNumber)"' "null null"
+  ok "$d: reason" is ".evm.reason | contains(\"$why\")" true
+  ok "$d: no switch to historical" not logged '(--block|^cast block)'
+}
+names=(chainId blockNumber timestamp owner pendingId unresolvedId status1 contractExists contractSpot recipientSpot l1Block)
+for i in "${!names[@]}"; do
+  fails_closed "subcall ${names[i]} fails" "subcall failed: ${names[i]}" MOCK_FAIL_AT="$i"
+  fails_closed "${names[i]} empty" "malformed ${names[i]}" MOCK_EMPTY_AT="$i"
+done
+for i in 0 3 4 7 8; do fails_closed "${names[i]} out of range" "malformed ${names[i]}" MOCK_HUGE_AT="$i"; done
+fails_closed "checkSettled fails without data" "subcall failed: checkSettled" MOCK_FAIL_AT=11
+fails_closed "checkSettled other revert" "subcall failed: checkSettled" MOCK_SIM_REVERT=0xdeadbeef
+fails_closed "checkSettled empty" "malformed checkSettled" MOCK_EMPTY_AT=11
+fails_closed "NothingPending but pending" "NothingPending although" MOCK_SIM_REVERT=0x175c1aea
+fails_closed "settled but nothing pending" "nothing pending" MOCK_PENDING=0
+fails_closed "status out of enum" "status1 out of range" MOCK_STATUS1=4
+fails_closed "result missing" "expected 12 results" MOCK_DROP=1
+fails_closed "unparseable result" "malformed batch result" MOCK_GARBAGE=nonsense
+fails_closed "trailing junk" "malformed batch result" MOCK_GARBAGE='[(true, 0x01)] extra'
+fails_closed "batch call error" "eth_call failed" MOCK_BATCH_ERROR=1
+fails_closed "unverified multicall code" "not the verified runtime" MOCK_MC3_CODE=0xmc3other
+ok "unverified code: batch never sent" not logged '^cast call '
+fails_closed "batch on another chain" "ran on chain 999" MOCK_BATCH_CHAIN=999
+fails_closed "wrong owner" "not the contract owner" MOCK_OWNER=0x3333333333333333333333333333333333333333
 
 echo "passed=$PASS failed=$FAIL"
 ((FAIL == 0))

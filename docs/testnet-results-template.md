@@ -33,14 +33,16 @@ Any exit code 4, and how it was resolved:
 
 ## Observations
 
-The EVM snapshot and the API responses are not atomic.
+The EVM result and the API responses are not atomic.
 
-| Label | Block number and hash | EVM snapshot (complete, or reason) | status1 | simulatedCheckSettled | File |
-|---|---|---|---|---|---|
-| funded | | | | | |
-| immediate | | | | | |
-| later | | | | | |
-| final | | | | | |
+Mode: `single-call-latest` is one call on latest state (block number and timestamp are the execution context, with no hash). `historical-pinned` relies on heuristic checks.
+
+| Label | Mode | Block number / timestamp / hash | EVM result (complete, or reason) | status1 / pendingId | simulatedCheckSettled | File |
+|---|---|---|---|---|---|---|
+| funded | | | | | | |
+| immediate | | | | | | |
+| later | | | | | | |
+| final | | | | | | |
 
 | Label | API request / receive times (ms) | contract USDC | recipient USDC | ledger entries |
 |---|---|---|---|---|
