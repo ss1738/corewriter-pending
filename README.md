@@ -20,6 +20,8 @@ else if (timeoutReached) tracker.markExpired(id, 60); // also enforces a minimum
 
 You supply `effectObserved` and access control. The `SpotSender` example in [the test file](test/PendingActions.t.sol) checks its spot balance before and after a send.
 
+The library emits `ActionRecorded`, `ActionSettled` and `ActionExpired`, each with an indexed `id`. They come from the calling contract's address and report local tracking changes, not confirmation from HyperCore. IDs are local to each tracker; if a contract uses several trackers, it needs its own events to distinguish them.
+
 After expiry, the example keeps an `unresolvedId` and blocks all new sends. There is no reset, even if a debit appears later. A real integration needs a way to reconcile the old action with stronger evidence before resuming.
 
 ## Run the tests

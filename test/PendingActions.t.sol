@@ -94,6 +94,8 @@ contract PendingActionsTest is Test {
     }
 
     function test_settles() public {
+        vm.expectEmit(true, false, false, true, address(sender));
+        emit PendingActions.ActionRecorded(1);
         uint256 id = sender.send(bob, HYPE, 1e8);
 
         // nothing has run on core yet
@@ -102,6 +104,8 @@ contract PendingActionsTest is Test {
 
         CoreSimulatorLib.nextBlock();
 
+        vm.expectEmit(true, false, false, true, address(sender));
+        emit PendingActions.ActionSettled(id);
         assertTrue(sender.checkSettled());
         assertFalse(sender.isPending(id));
         assertEq(uint8(sender.status(id)), uint8(PendingActions.Status.Settled));
@@ -121,6 +125,8 @@ contract PendingActionsTest is Test {
         sender.expire();
 
         vm.warp(block.timestamp + sender.TIMEOUT());
+        vm.expectEmit(true, false, false, true, address(sender));
+        emit PendingActions.ActionExpired(id);
         sender.expire();
 
         assertFalse(sender.isPending(id));
@@ -171,10 +177,28 @@ contract PendingActionsTest is Test {
         CoreSimulatorLib.nextBlock();
         vm.warp(block.timestamp + sender.TIMEOUT());
 
+        vm.expectEmit(true, false, false, true, address(sender));
+        emit PendingActions.ActionSettled(id);
         sender.expire();
 
         assertEq(uint8(sender.status(id)), uint8(PendingActions.Status.Settled));
         assertEq(sender.unresolvedId(), 0);
+    }
+
+    function test_noEventWhileWaiting() public {
+        sender.send(bob, HYPE, 1e8);
+        vm.recordLogs();
+        assertFalse(sender.checkSettled());
+        assertEq(vm.getRecordedLogs().length, 0);
+    }
+
+    function test_nextRecordUsesNextId() public {
+        sender.send(bob, HYPE, 1e8);
+        CoreSimulatorLib.nextBlock();
+        assertTrue(sender.checkSettled());
+        vm.expectEmit(true, false, false, true, address(sender));
+        emit PendingActions.ActionRecorded(2);
+        assertEq(sender.send(bob, HYPE, 1e8), 2);
     }
 
     function test_incomingTransferHidesCompletedSend() public {
