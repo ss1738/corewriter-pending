@@ -1,0 +1,27 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: stable
+      - name: Fetch hyper-evm-lib
+        run: |
+          git clone https://github.com/hyperliquid-dev/hyper-evm-lib lib/hyper-evm-lib
+          git -C lib/hyper-evm-lib checkout e3cc676
+          git -C lib/hyper-evm-lib submodule update --init --recursive
+      - name: Run tests
+        run: forge test -vvv
